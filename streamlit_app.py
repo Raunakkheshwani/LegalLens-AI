@@ -8,6 +8,8 @@ Run: streamlit run streamlit_app.py
 """
 import html
 import os
+import sys
+import traceback
 import uuid
 import streamlit as st
 from langchain_core.messages import HumanMessage
@@ -397,7 +399,10 @@ with left_col:
                         st.success(f"Successfully indexed '{safe_name}'")
                         st.rerun()
                     except Exception as e:
-                        st.error(f"Indexing failed: {e}")
+                        detail = f" (cause: {e.__cause__})" if e.__cause__ else ""
+                        st.error(f"Indexing failed: {e}{detail}")
+                        with st.expander("Show error details"):
+                            st.code(f"Python: {sys.executable}\n\n{traceback.format_exc()}")
     else:
         st.markdown(f"""
         <div class="doc-info-bar">
