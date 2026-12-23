@@ -36,14 +36,22 @@ def reciprocal_rank_fusion(ranked_lists: list[list[Document]], k: int = 60, top_
     return [doc_lookup[key] for key, _ in fused[:top_n]]
 
 
-def get_hybrid_retriever_docs(path: str, query: str, k: int = None, candidate_k: int = 10) -> tuple[list, str]:
+def get_hybrid_retriever_docs(
+    path: str,
+    query: str,
+    k: int = None,
+    candidate_k: int = 10,
+    vectordb=None,
+    doc_id: str | None = None,
+) -> tuple[list, str]:
     """
     Returns (fused_top_k_docs, document_id) for a single query.
     Runs vector search and BM25 search independently, then fuses
     their rankings with RRF.
     """
     k = k or config.TOP_K
-    vectordb, doc_id = get_or_build_document_store(path)
+    if vectordb is None or doc_id is None:
+        vectordb, doc_id = get_or_build_document_store(path)
 
     # Pull the exact chunks already stored for this document, so BM25
     # indexes the SAME chunks as the vector store.
@@ -76,18 +84,22 @@ def get_hybrid_retriever_docs(path: str, query: str, k: int = None, candidate_k:
 class HybridRetrieverWrapper:
     """Thin wrapper so this can be used with `.invoke(query)`,
     matching the interface graph.py already expects from retriever objects."""
-    def __init__(self, path: str, k: int = None):
+    def __init__(self, path: str, k: int = None, vectordb=None, doc_id: str | None = None):
         self.path = path
         self.k = k
+        self.vectordb = vectordb
+        self.doc_id = doc_id
 
     def invoke(self, query: str) -> list[Document]:
-        docs, _ = get_hybrid_retriever_docs(self.path, query, k=self.k)
+        docs, _ = get_hybrid_retriever_docs(
+            self.path, query, k=self.k, vectordb=self.vectordb, doc_id=self.doc_id
+        )
         return docs
 
 
 def get_hybrid_retriever_for_file(path: str, k: int = None):
-    _, doc_id = get_or_build_document_store(path)
-    return HybridRetrieverWrapper(path, k=k), doc_id
+    vectordb, doc_id = get_or_build_document_store(path)
+    return HybridRetrieverWrapper(path, k=k, vectordb=vectordb, doc_id=doc_id), doc_id
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@
   },
   {
     "question": "What is the notice period required to terminate the agreement?",
-    "ground_truth": "The required notice period to terminate the agreement is 1 month, given in writing, delivered via registered email or mail. The notice period starts the day it is received."
+    "ground_truth": "Either the LANDLORD or the TENANTS may terminate the Agreement by giving One (1) month's notice in writing, only after a lock-in period of 6 months. The notice must be provided before the beginning of the notice period month (for example, to vacate on 1st May, notice must be given on or before 31st March)."
   },
   {
     "question": "What are the maintenance charges and when are they due?",

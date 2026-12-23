@@ -10,12 +10,13 @@ the ID changes too — so we never silently serve a stale-shaped index.
 import hashlib
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 
 import config
 
@@ -52,6 +53,11 @@ def _load_document(path: str):
     return []
 
 
+@lru_cache(maxsize=1)
+def _get_embeddings(model_name: str) -> HuggingFaceEmbeddings:
+    return HuggingFaceEmbeddings(model_name=model_name)
+
+
 def get_or_build_document_store(path: str) -> tuple[Chroma, str]:
     """
     Returns (vectorstore, document_id) for a single uploaded file.
@@ -60,7 +66,7 @@ def get_or_build_document_store(path: str) -> tuple[Chroma, str]:
     """
     doc_id = _document_id(path)
     doc_dir = STORE_ROOT / doc_id
-    embeddings = HuggingFaceEmbeddings(model_name=config.EMBEDDING_MODEL)
+    embeddings = _get_embeddings(config.EMBEDDING_MODEL)
 
     if doc_dir.exists():
         print(f"[cache hit] Loading existing index for {os.path.basename(path)} (id={doc_id})")

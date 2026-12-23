@@ -3,7 +3,7 @@ Right now your contract chunks sit in Chroma, but nothing can query them yet. Th
 
 
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 
 import config
 
@@ -43,7 +43,7 @@ get_retriever_for_file(path) -> new behavior: isolated, cached per-document
 
 
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 
 import config
 from document_store import get_retriever_for_document

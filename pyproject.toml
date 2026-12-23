@@ -19,6 +19,7 @@ dependencies = [
     "ragas==0.2.15",
     "rank-bm25>=0.2.2",
     "requests>=2.34.2",
+    "sentence-transformers>=5.0.0",
     "streamlit>=1.60.0",
     "tokenizers<=0.23.0",
     "torch>=2.13.0",

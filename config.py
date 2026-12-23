@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()  # reads the .env file and loads it into the environment
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-LLM_MODEL = "llama-3.3-70b-versatile"
+LLM_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 

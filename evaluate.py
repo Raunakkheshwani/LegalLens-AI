@@ -46,6 +46,7 @@ def run_pipeline_for_question(app,query:str):
         "draft_answer": "",
         "critique": "",
         "needs_revision": False,
+        "ever_needed_revision": False,
         "loop_count": 0,
         "final_answer": "",
         "messages": [HumanMessage(content=query)],
@@ -83,13 +84,13 @@ def build_ragas_dataset(eval_items):
         context_list.append(chunks)
         ground_truths.append(item['ground_truth'])
 
-        return Dataset.from_dict({
-            "question": questions,
-            "answer": answers,
-            "contexts": context_list,
-            "ground_truth": ground_truths
+    return Dataset.from_dict({
+        "question": questions,
+        "answer": answers,
+        "contexts": context_list,
+        "ground_truth": ground_truths
 
-        })
+    })
 
 def run_evaluation():
     eval_items= load_eval_dataset()

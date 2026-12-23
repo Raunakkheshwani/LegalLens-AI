@@ -46,7 +46,20 @@ class reviewState(TypedDict):
     loop_count: int
     final_answer: str
 
-llm = ChatGroq(model= config.LLM_MODEL, groq_api_key= config.GROQ_API_KEY, temperature= 0.7)
+_llm = None
+
+
+def get_llm() -> ChatGroq:
+    """Lazy-initialize ChatGroq so importing graph.py does not crash when GROQ_API_KEY is unset."""
+    global _llm
+    api_key = os.getenv("GROQ_API_KEY") or config.GROQ_API_KEY
+    if not api_key:
+        raise ValueError(
+            "GROQ_API_KEY is not set. Add it to a .env file, environment variable, or Streamlit secrets."
+        )
+    if _llm is None:
+        _llm = ChatGroq(model=config.LLM_MODEL, groq_api_key=api_key, temperature=0.7)
+    return _llm
 
 # ---- 1b. Query classifier — PUT IT HERE ----
 JUDGMENT_KEYWORDS = [
@@ -112,7 +125,7 @@ Question: {state['query']}
 
 Answer:"""
 # in this prompt we collected the chunk and send them in the prompt as context for answering in better way
-    response= llm.invoke(prompt)
+    response= get_llm().invoke(prompt)
     return{
         "draft_answer": response.content,
         "messages" : [AIMessage(content=f"[Draft] {response.content} ")]
@@ -136,7 +149,7 @@ VERDICT: OK or NEEDS_REVISION
 FEEDBACK: <your specific feedback, or "none" if OK>"""
 
     
-    response = llm.invoke(prompt)
+    response = get_llm().invoke(prompt)
     needs_revision= "NEEDS_REVISION" in response.content 
 
     return {
@@ -148,7 +161,7 @@ FEEDBACK: <your specific feedback, or "none" if OK>"""
     }
 
 def revise_node(state: reviewState) -> dict:
-    context = "\n\n".join(state["retrieved_chunks"]),
+    context = "\n\n".join(state["retrieved_chunks"])
     prompt = f"""You previously gave this draft answer:
 {state['draft_answer']}
 
@@ -160,11 +173,11 @@ Using ONLY this source context:
 
 Write a corrected, improved answer to: {state['query']}"""
     
-    response=llm.invoke(prompt)
+    response=get_llm().invoke(prompt)
     return {
         "draft_answer" : response.content,
         "loop_count" : state["loop_count"] + 1,
-        "message" : [AIMessage(content = f"[Revised Draft] {response.content}")]
+        "messages" : [AIMessage(content = f"[Revised Draft] {response.content}")]
     }
 
 def human_review_node(state: reviewState) -> dict:
@@ -221,10 +234,11 @@ def build_graph(interactive: bool = True):
         route_after_critique,
         {"revise": "revise", "human_review" : "human_review", "finalize": "finalize"}
     )
-    graph.add_edge("revise", "human_review")
+    graph.add_edge("revise", "critique")
     graph.add_edge("human_review", "finalize")
     graph.add_edge("finalize", END )
 
+    os.makedirs("data", exist_ok=True)
     conn = sqlite3.connect("data/checkpoints.sqlite", check_same_thread=False)
     checkpointer = SqliteSaver(conn)
 

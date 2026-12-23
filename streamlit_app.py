@@ -6,12 +6,21 @@ alone, without a companion FastAPI service running somewhere else.
 
 Run: streamlit run streamlit_app.py
 """
+import html
 import os
+import uuid
 import streamlit as st
 from langchain_core.messages import HumanMessage
 
 from document_store import get_or_build_document_store
 from graph import build_graph
+
+# Bridge Streamlit Cloud secrets into os.environ when present.
+try:
+    if "GROQ_API_KEY" in st.secrets and not os.getenv("GROQ_API_KEY"):
+        os.environ["GROQ_API_KEY"] = st.secrets["GROQ_API_KEY"]
+except Exception:
+    pass
 
 st.set_page_config(
     page_title="LegalLens AI — Legal Document Review",
@@ -22,8 +31,14 @@ st.set_page_config(
 UPLOAD_DIR = "data/uploaded_docs"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-# Compiled once per Streamlit server process, reused across reruns/users.
-graph_app = build_graph()
+
+@st.cache_resource
+def get_graph_app():
+    # Compiled once per Streamlit server process, reused across reruns/users.
+    return build_graph()
+
+
+graph_app = get_graph_app()
 
 # ---- Custom CSS: Modern, Classy Dark Luxe Theme ----
 st.markdown("""
@@ -293,6 +308,7 @@ for key, default in {
     "document_path": None,
     "document_name": None,
     "pending_thread_id": None,
+    "pending_query": "",
     "pending_draft": None,
     "pending_critique": None,
     "query_input": "",
@@ -328,8 +344,11 @@ def set_query(text: str):
 
 # ---- Top Navigation Header ----
 # No separate backend to ping anymore — pipeline runs in this same process,
-# so it's "online" whenever the Streamlit app itself is running.
-status_html = '<div class="status-pill status-online">● Pipeline Ready</div>'
+# so reflect whether GROQ_API_KEY is configured for LLM generation.
+if os.getenv("GROQ_API_KEY"):
+    status_html = '<div class="status-pill status-online">● Pipeline Ready</div>'
+else:
+    status_html = '<div class="status-pill status-offline">● GROQ_API_KEY Missing</div>'
 
 st.markdown(f"""
 <div class="brand-header">
@@ -365,7 +384,8 @@ with left_col:
             if st.button("Index & Process Document"):
                 with st.spinner("Indexing document chunks with hybrid vector store..."):
                     try:
-                        save_path = os.path.join(UPLOAD_DIR, uploaded_file.name)
+                        safe_name = os.path.basename(uploaded_file.name)
+                        save_path = os.path.join(UPLOAD_DIR, safe_name)
                         with open(save_path, "wb") as f:
                             f.write(uploaded_file.getvalue())
 
@@ -373,8 +393,8 @@ with left_col:
 
                         st.session_state.document_id = document_id
                         st.session_state.document_path = save_path
-                        st.session_state.document_name = uploaded_file.name
-                        st.success(f"Successfully indexed '{uploaded_file.name}'")
+                        st.session_state.document_name = safe_name
+                        st.success(f"Successfully indexed '{safe_name}'")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Indexing failed: {e}")
@@ -382,7 +402,7 @@ with left_col:
         st.markdown(f"""
         <div class="doc-info-bar">
             <div>
-                <span style="font-weight: 700; color: #F8FAFC; font-size: 15px;">{st.session_state.document_name or 'Active Contract'}</span>
+                <span style="font-weight: 700; color: #F8FAFC; font-size: 15px;">{html.escape(st.session_state.document_name or 'Active Contract')}</span>
                 <span style="margin-left: 12px;" class="doc-id-code">ID: {st.session_state.document_id[:12]}...</span>
             </div>
             <div>
@@ -437,7 +457,7 @@ with left_col:
 
                 with st.spinner("Executing RAG Pipeline & Self-Critique..."):
                     try:
-                        thread_id = f"st-{abs(hash(active_query + st.session_state.document_id))}"
+                        thread_id = f"st-{uuid.uuid4().hex[:12]}"
                         thread_config = {"configurable": {"thread_id": thread_id}}
                         initial_state = {
                             "document_path": st.session_state.document_path,
@@ -463,6 +483,7 @@ with left_col:
                         if state_snapshot.next:
                             st.session_state.step_status["human_review"] = "running"
                             st.session_state.pending_thread_id = thread_id
+                            st.session_state.pending_query = active_query
                             st.session_state.pending_draft = state_snapshot.values["draft_answer"]
                             st.session_state.pending_critique = state_snapshot.values["critique"]
                         else:
@@ -474,6 +495,7 @@ with left_col:
                                 "status": "Auto-Finalized",
                             })
                     except Exception as err:
+                        reset_pipeline_status()
                         st.error(f"Pipeline execution failed: {err}")
 
     # ---- 3. Reviewer Sign-Off Desk (Human-in-the-Loop) ----
@@ -516,11 +538,12 @@ with left_col:
                     st.session_state.step_status["finalize"] = "done"
                     st.session_state.final_answer = result["final_answer"]
                     st.session_state.history.append({
-                        "query": st.session_state.query_input,
+                        "query": st.session_state.pending_query or st.session_state.query_input,
                         "answer": result["final_answer"],
                         "status": "Human Approved" if not correction.strip() else "Human Modified",
                     })
                     st.session_state.pending_thread_id = None
+                    st.session_state.pending_query = ""
                     st.rerun()
                 except Exception as ex:
                     st.error(f"Error resuming pipeline: {ex}")
