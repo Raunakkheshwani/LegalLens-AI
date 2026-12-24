@@ -13,7 +13,7 @@ from ragas import evaluate
 from ragas.metrics import faithfulness, answer_relevancy, context_precision, context_recall
 from ragas.llms import LangchainLLMWrapper
 from ragas.embeddings import LangchainEmbeddingsWrapper
-from langchain_groq import ChatGroq
+from gemini_llm import GeminiChatModel
 from langchain_huggingface import HuggingFaceEmbeddings
 
 import config
@@ -96,9 +96,9 @@ def run_evaluation():
     eval_items= load_eval_dataset()
     dataset= build_ragas_dataset(eval_items)
 
-      # Wrap our Groq LLM + local embeddings so RAGAS uses them instead of OpenAI
+      # Wrap our Gemini LLM + local embeddings so RAGAS uses them instead of OpenAI
     ragas_llm = LangchainLLMWrapper(
-        ChatGroq(model=config.LLM_MODEL, groq_api_key=config.GROQ_API_KEY, temperature=0)
+        GeminiChatModel(model=config.LLM_MODEL, api_key=config.GEMINI_API_KEY, temperature=0)
     )
     ragas_embeddings = LangchainEmbeddingsWrapper(
         HuggingFaceEmbeddings(model_name=config.EMBEDDING_MODEL)

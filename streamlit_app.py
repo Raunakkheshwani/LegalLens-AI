@@ -7,6 +7,8 @@ alone, without a companion FastAPI service running somewhere else.
 Run: streamlit run streamlit_app.py
 """
 import html
+import hashlib
+from time import perf_counter
 import os
 import sys
 import traceback
@@ -16,11 +18,12 @@ from langchain_core.messages import HumanMessage
 
 from document_store import get_or_build_document_store
 from graph import build_graph
+from rag_diagnostics import as_json, build_report
 
 # Bridge Streamlit Cloud secrets into os.environ when present.
 try:
-    if "GROQ_API_KEY" in st.secrets and not os.getenv("GROQ_API_KEY"):
-        os.environ["GROQ_API_KEY"] = st.secrets["GROQ_API_KEY"]
+    if "GEMINI_API_KEY" in st.secrets and not os.getenv("GEMINI_API_KEY"):
+        os.environ["GEMINI_API_KEY"] = st.secrets["GEMINI_API_KEY"]
 except Exception:
     pass
 
@@ -309,6 +312,9 @@ for key, default in {
     "document_id": None,
     "document_path": None,
     "document_name": None,
+    "uploaded_sha256": None,
+    "diagnostic_runs": {},
+    "latest_diagnostic_id": None,
     "pending_thread_id": None,
     "pending_query": "",
     "pending_draft": None,
@@ -344,13 +350,138 @@ def set_query(text: str):
     st.session_state.query_input = text
 
 
+def capture_diagnostics(values, thread_id, status, invoke_ms):
+    previous = st.session_state.diagnostic_runs.get(thread_id)
+    report = build_report(
+        values=values,
+        thread_id=thread_id,
+        status=status,
+        expected_document_id=st.session_state.document_id,
+        uploaded_sha256=st.session_state.uploaded_sha256,
+        invoke_ms=invoke_ms,
+        previous=previous,
+    )
+    st.session_state.diagnostic_runs[thread_id] = report
+    st.session_state.latest_diagnostic_id = thread_id
+
+
+def render_chunks(records, *, show_scores=False):
+    if not records:
+        st.info("No chunks recorded for this stage.")
+        return
+    rows = []
+    for chunk in records:
+        row = {
+            "Rank": chunk["rank"],
+            "Chunk ID": chunk["chunk_id"][:12],
+            "Source": chunk["source"],
+            "PDF page": chunk["page"],
+        }
+        if show_scores:
+            row.update({
+                "Vector rank(s)": ", ".join(map(str, chunk.get("vector_ranks", []))) or "—",
+                "BM25 rank(s)": ", ".join(map(str, chunk.get("bm25_ranks", []))) or "—",
+                "RRF score": chunk.get("rrf_score"),
+            })
+        rows.append(row)
+    st.dataframe(rows, hide_index=True, use_container_width=True)
+    for chunk in records:
+        page = f" · PDF page {chunk['page']}" if chunk.get("page") is not None else ""
+        st.markdown(f"**Rank {chunk['rank']}** · {chunk['chunk_id'][:12]}{page}")
+        st.code(chunk["text"], language="text")
+
+
+def render_diagnostics():
+    run_id = st.session_state.latest_diagnostic_id
+    runs = st.session_state.diagnostic_runs
+    if not run_id or run_id not in runs:
+        return
+
+    report = runs[run_id]
+    retrieval = report["retrieval"]
+    selected = retrieval.get("selected_results", [])
+    with st.expander("RAG Diagnostics — evidence & execution trace", expanded=False):
+        st.caption("Local debugging only. Exports contain contract excerpts and AI outputs. Do not share confidential documents or logs.")
+        st.markdown("**Question:**")
+        st.text(report["query"])
+        st.write("Run ID:", run_id, "· Status:", report["status"])
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Selected chunks", len(selected))
+        c2.metric("Active pipeline", f"{report['active_pipeline_ms'] / 1000:.2f}s")
+        c3.metric("Revisions", report["revision_count"])
+        st.caption("Active pipeline time includes graph invocation and checkpoint overhead, but excludes waiting for a human reviewer.")
+        for warning in report["identity_warnings"]:
+            st.warning(warning + " Do not treat this run as a valid baseline until verified.")
+
+        evidence, rankings, trace, config_tab = st.tabs(
+            ["Exact evidence", "Retriever rankings", "Draft & critique", "Configuration / timing"]
+        )
+        with evidence:
+            st.caption("These are the exact chunks, in order, supplied to the generator and critic.")
+            render_chunks(selected)
+        with rankings:
+            st.caption("Ranks are the original retriever result order. RRF scores are fusion scores, not probabilities or raw BM25/vector similarity.")
+            st.markdown("#### Vector candidates")
+            render_chunks(retrieval.get("vector_results", []))
+            if retrieval.get("strategy") == "hybrid":
+                st.markdown("#### BM25 candidates")
+                render_chunks(retrieval.get("bm25_results", []))
+                st.markdown("#### Fused results")
+                render_chunks(retrieval.get("fused_results", []), show_scores=True)
+        with trace:
+            for event in report["events"]:
+                st.markdown(f"**{event['node'].replace('_', ' ').title()}** · {event['duration_ms']:.2f} ms")
+                if event["node"] in ("draft", "revise"):
+                    st.code(event["answer"], language="text")
+                elif event["node"] == "critique":
+                    meta_parts = [f"Parsed needs_revision: {event['needs_revision']}"]
+                    if event.get("critic_variant"):
+                        meta_parts.append(f"critic: {event['critic_variant']}")
+                    if event.get("parse_status"):
+                        meta_parts.append(f"parse_status: {event['parse_status']}")
+                    if event.get("verdict") is not None:
+                        meta_parts.append(f"verdict: {event['verdict']}")
+                    st.write(" · ".join(meta_parts))
+                    if event.get("parse_errors"):
+                        st.warning("Critic validation errors: " + "; ".join(event["parse_errors"]))
+                    if event.get("issues"):
+                        st.json(event["issues"])
+                    st.code(event["feedback"], language="text")
+                elif event["node"] == "human_review":
+                    st.code(event["reviewed_answer"], language="text")
+                elif event["node"] == "finalize":
+                    st.code(event["answer"], language="text")
+            if report["status"] == "pending_review":
+                st.info("Paused for human review. This is an AI draft, not a final or expert-approved answer.")
+        with config_tab:
+            st.markdown("**Document identity**")
+            st.json(report["document"])
+            st.markdown("**Pipeline configuration**")
+            st.json(report["configuration"])
+            st.caption("Node times exclude graph checkpoint overhead. Fusion timing includes trace capture.")
+            if retrieval.get("strategy") == "hybrid":
+                st.json({key: retrieval.get(key) for key in ("candidate_k", "rrf_k", "vector_ms", "bm25_ms", "fusion_ms_with_trace")})
+            st.dataframe(report["timings_ms"], hide_index=True, use_container_width=True)
+        st.download_button(
+            "Download this run (JSON)", data=as_json(report),
+            file_name=f"legallens_{run_id}.json", mime="application/json",
+            key="download_current_diag",
+        )
+        st.download_button(
+            "Download all session diagnostics (JSON)",
+            data=as_json({"runs": list(runs.values())}),
+            file_name="legallens_session_diagnostics.json", mime="application/json",
+            key="download_session_diag",
+        )
+
+
 # ---- Top Navigation Header ----
 # No separate backend to ping anymore — pipeline runs in this same process,
-# so reflect whether GROQ_API_KEY is configured for LLM generation.
-if os.getenv("GROQ_API_KEY"):
+# so reflect whether GEMINI_API_KEY is configured for LLM generation.
+if os.getenv("GEMINI_API_KEY"):
     status_html = '<div class="status-pill status-online">● Pipeline Ready</div>'
 else:
-    status_html = '<div class="status-pill status-offline">● GROQ_API_KEY Missing</div>'
+    status_html = '<div class="status-pill status-offline">● GEMINI_API_KEY Missing</div>'
 
 st.markdown(f"""
 <div class="brand-header">
@@ -388,14 +519,17 @@ with left_col:
                     try:
                         safe_name = os.path.basename(uploaded_file.name)
                         save_path = os.path.join(UPLOAD_DIR, safe_name)
+                        upload_bytes = uploaded_file.getvalue()
                         with open(save_path, "wb") as f:
-                            f.write(uploaded_file.getvalue())
+                            f.write(upload_bytes)
 
                         _, document_id = get_or_build_document_store(save_path)
 
                         st.session_state.document_id = document_id
                         st.session_state.document_path = save_path
                         st.session_state.document_name = safe_name
+                        st.session_state.uploaded_sha256 = hashlib.sha256(upload_bytes).hexdigest()
+                        st.session_state.latest_diagnostic_id = None
                         st.success(f"Successfully indexed '{safe_name}'")
                         st.rerun()
                     except Exception as e:
@@ -422,6 +556,8 @@ with left_col:
                 st.session_state.document_id = None
                 st.session_state.document_path = None
                 st.session_state.document_name = None
+                st.session_state.uploaded_sha256 = None
+                st.session_state.latest_diagnostic_id = None
                 st.session_state.final_answer = None
                 st.session_state.pending_thread_id = None
                 reset_pipeline_status()
@@ -459,6 +595,7 @@ with left_col:
                 st.session_state.step_status["retrieve"] = "running"
                 st.session_state.final_answer = None
                 st.session_state.pending_thread_id = None
+                st.session_state.latest_diagnostic_id = None
 
                 with st.spinner("Executing RAG Pipeline & Self-Critique..."):
                     try:
@@ -476,10 +613,18 @@ with left_col:
                             "ever_needed_revision": False,
                             "loop_count": 0,
                             "final_answer": "",
+                            "diagnostics": {},
                         }
 
+                        invoke_start = perf_counter()
                         graph_app.invoke(initial_state, config=thread_config)
+                        invoke_ms = (perf_counter() - invoke_start) * 1000
                         state_snapshot = graph_app.get_state(thread_config)
+                        capture_diagnostics(
+                            state_snapshot.values, thread_id,
+                            "pending_review" if state_snapshot.next else "auto_finalized",
+                            invoke_ms,
+                        )
 
                         st.session_state.step_status["retrieve"] = "done"
                         st.session_state.step_status["draft"] = "done"
@@ -537,7 +682,14 @@ with left_col:
                     if correction.strip():
                         graph_app.update_state(thread_config, {"draft_answer": correction.strip()})
 
+                    resume_start = perf_counter()
                     result = graph_app.invoke(None, config=thread_config)
+                    resume_ms = (perf_counter() - resume_start) * 1000
+                    capture_diagnostics(
+                        result, st.session_state.pending_thread_id,
+                        "human_modified" if correction.strip() else "human_approved",
+                        resume_ms,
+                    )
 
                     st.session_state.step_status["human_review"] = "done"
                     st.session_state.step_status["finalize"] = "done"
@@ -562,6 +714,8 @@ with left_col:
         </div>
         """, unsafe_allow_html=True)
         st.markdown(st.session_state.final_answer)
+
+    render_diagnostics()
 
 with right_col:
     # ---- Pipeline Status Panel ----

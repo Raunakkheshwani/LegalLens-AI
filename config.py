@@ -9,8 +9,8 @@ from dotenv import load_dotenv
 
 load_dotenv()  # reads the .env file and loads it into the environment
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-LLM_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+LLM_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
@@ -35,3 +35,7 @@ else:
 
 
 USE_HYBRID_SEARCH = True  # flip to False to fall back to pure semantic search
+
+# Phase 2 / 2.1 active defaults (override via env to run legacy/v2 comparisons)
+RAG_PROMPT_VARIANT = os.getenv("RAG_PROMPT_VARIANT", "grounded_v3")  # legacy | grounded_v2 | grounded_v3
+RAG_CRITIC_VARIANT = os.getenv("RAG_CRITIC_VARIANT", "strict_v3")  # legacy | strict_v2 | strict_v3
